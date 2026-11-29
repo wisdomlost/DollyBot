@@ -127,15 +127,6 @@
       }
     },
     "pcbs": {
-      "791ab54a5918eb2d": {
-        "uuid": "791ab54a5918eb2d",
-        "title": "PCB1",
-        "board": "7f16c3a335840d66",
-        "parent_uuid": "",
-        "source": "",
-        "version": "1795872593082",
-        "updateTime": 1795872593082
-      },
       "74e5c6b999abaac9": {
         "uuid": "74e5c6b999abaac9",
         "title": "PCB_driver",
@@ -154,14 +145,14 @@
         "version": "1795151660107",
         "updateTime": 1795151660107
       },
-      "5de121ae4888a022": {
-        "uuid": "5de121ae4888a022",
+      "791ab54a5918eb2d": {
+        "uuid": "791ab54a5918eb2d",
         "title": "PCB_mainboard",
-        "board": "",
+        "board": "7f16c3a335840d66",
         "parent_uuid": "",
         "source": "",
-        "version": "1795787797637",
-        "updateTime": 1795787797637
+        "version": "1795932068972",
+        "updateTime": 1795932068972
       }
     },
     "panels": {},
