@@ -69,10 +69,12 @@ S3 按上表接主板第一串口，保持不变。调试板另接自身电源�
 
 ## 构建与下载
 
+Windows 建议把整个分支克隆到纯英文短路径（如 `E:\DollyBot`）。本机 CMake 3.30.2 在中文路径配置调试板时会退出。保留 `firmware/shared` 与调试板目录的相对位置。
+
 | 对象 | 操作 |
 |---|---|
 | 主板 | Keil 选 DollyBot_F405，Rebuild 后用 ST-Link / SWD 下载应用。先备份程序和轨迹，按应用扇区写，避免整片擦除 |
-| 调试板 | 在 ParamDeck 根目录，用 Arm GNU、CMake 和 Ninja 依次运行 `cmake --preset Release`、`cmake --build --preset Release`。用 STM32CubeProgrammer 经 ST-Link / SWD 选 `build/Release/ParamDeck.elf` 下载。两块都是 F405，一次只接待写入那块的调试口 |
+| 调试板 | 进入 [firmware/paramdeck](../firmware/paramdeck/)，用 Arm GNU、CMake 和 Ninja 依次运行 `cmake --preset Release`、`cmake --build --preset Release`。用 STM32CubeProgrammer 经 ST-Link / SWD 选 `build/Release/ParamDeck.elf` 下载。两块都是 F405，一次只接待写入那块的调试口 |
 | ESP32 | 对应工程内 `idf.py menuconfig`、`idf.py build`，核对串口和分区后烧录。无自动复位时按住 BOOT、短按 EN 后松开 BOOT，选实际端口，烧完按 EN 重启 |
 | 手机 | 在 `android` 运行 `.\gradlew.bat testDebugUnitTest assembleDebug`。安装 `app/build/outputs/apk/debug/app-debug.apk`。S3 走同网 Wi-Fi TCP 9001，按提示允许[本地网络访问](https://developer.android.com/about/versions/17/behavior-changes-17)。经典 ESP32 在系统中配对 DollyBot-ESP32，App 设备页刷新连接 |
 
@@ -103,7 +105,7 @@ S3 按上表接主板第一串口，保持不变。调试板另接自身电源�
 
 - 单轮页面改 Kp / Ki / Kff，每格 0.00005。TURN 改 Kp / Ki，YAW 改 Kp，STEPX、STEPY 改 Kp / Kd，普通每格 0.1，Kd 每格 0.05。ALL 只测试。停稳且未启动才能编辑。主板回传的是实际参数，调好记下后写回源码。
 - 零偏在连续静止 5 秒内求均值，编码器增量须全零、角速度绝对值 <3 °/s、加速度模长接近 1 g。按 [ICM-42688-P 手册](https://product.tdk.com/system/files/dam/doc/product/sensor/mortion-inertial/imu/data_sheet/ds-000347-icm-42688-p-v1.6.pdf) 配置 `0x4F = 0x06`，1 kHz，三轴 ±2000 °/s，Z 轴每计数为 2000/32768 °/s。控制约 5 ms 一次，VOFA+ 约 20 ms 一帧，调试板 100 ms 一帧。
-- 主板第二串口使用 `0x72` 和 `0x94`。调试板与无线采集可独立选组，只有发起试验的一端能控制该试验。调试板调车时，电脑按需要发被动选组命令。联动修改协议时同步两个仓库的 `tuning_wire.h`。
+- 主板第二串口使用 `0x72` 和 `0x94`。调试板与无线采集可独立选组，只有发起试验的一端能控制该试验。调试板调车时，电脑按需要发被动选组命令。主板、调试板和 ESP32 共用 [tuning_wire.h](../firmware/shared/tuning_wire.h)，修改协议后重新编译并烧录受影响的板子。
 
 ## 试验命令和协议
 

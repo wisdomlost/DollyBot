@@ -7,7 +7,7 @@ Android App 通过经典蓝牙 SPP 连接 ESP32，或通过私有 Wi-Fi 连接 E
 - STM32 固件和调试入口为 [Keil 工程](firmware/stm32/MDK-ARM/DollyBot.uvprojx)，引脚和时钟配置见 [CubeMX 文件](firmware/stm32/DollyBot.ioc)。
 - 在 `firmware/esp32/` 或 `firmware/esp32s3_vofa/` 内配置并运行 `idf.py build`。S3 的手机入口需要在本机配置 `DOLLY_APP_KEY`。Android 工程在 `android/` 内运行 `.\gradlew.bat testDebugUnitTest assembleDebug`。
 - 当前里程系数是临时值，使用相对单位 U。标定、录制、手动确认回放和验收步骤见[整车联调说明](docs/replay.md)。
-- [VOFA+ 与 ParamDeck](docs/vofa.md)列出换电脑配置、调试板 CH1 接实车、CH2 单测 ESP32 和波形通道。调试板用同级目录 `ParamDeck` 的 `ctd_stm32_develop` 本版源码。
+- [ParamDeck 调试板工程](firmware/paramdeck/)已随本分支提供，只需克隆一次。[VOFA+ 与 ParamDeck](docs/vofa.md)列出换电脑配置、调试板 CH1 接实车、CH2 单测 ESP32 和波形通道。
 
 ## 原有 ESP32 网页控制工程
 

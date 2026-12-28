@@ -7,7 +7,7 @@
 | 板子 | 首次烧录用的程序 | 什么时候再烧 |
 |---|---|---|
 | 实车主板 | Keil 打开 [DollyBot.uvprojx](../firmware/stm32/MDK-ARM/DollyBot.uvprojx)，选 `DollyBot_F405` | 改默认参数、目标值或控制代码后。**别选 WheelBench** |
-| 调试板 | `ParamDeck` 仓库的 `ctd_stm32_develop` 本版，构建 Release，用 `ParamDeck.elf` | 改调试板程序后 |
+| 调试板 | 用英文路径克隆整个分支，在 [firmware/paramdeck](../firmware/paramdeck/) 按[构建步骤](vofa.md#构建与下载)编译 Release，烧录 `build/Release/ParamDeck.elf` | 改调试板程序后 |
 | ESP32-S3 N16R8 | [esp32s3_vofa](../firmware/esp32s3_vofa)，目标 `esp32s3`，先配下节网络 | 网络、App 密钥或桥接代码变化后 |
 | Android 手机 | 安装本版 `app-debug.apk` | App 更新后 |
 
