@@ -58,9 +58,14 @@ bool vofa_command_byte(vofa_command_t *command, uint8_t byte, uint8_t *mode)
     static const char *const names[] = {
         [TUNE_OFF] = "OFF", [TUNE_SPEED] = "SPEED", [TUNE_RATE] = "RATE",
         [TUNE_ANGLE] = "ANGLE", [TUNE_ODOM] = "ODOM",
+        [TUNE_X] = "X", [TUNE_Y] = "Y",
+        [TEST_ZERO] = "ZERO", [TEST_MAIN] = "MAIN", [TEST_STOP] = "STOP",
+        [TEST_LF] = "LF", [TEST_RF] = "RF", [TEST_LR] = "LR", [TEST_RR] = "RR",
+        [TEST_ALL] = "ALL", [TEST_TURN] = "TURN", [TEST_YAW] = "YAW",
+        [TEST_X] = "STEPX", [TEST_Y] = "STEPY", [TEST_GO] = "GO", [TEST_BACK] = "BACK",
     };
-    for (uint8_t i = TUNE_OFF; i <= TUNE_ODOM; ++i) {
-        if (length == strlen(names[i]) && memcmp(command->line, names[i], length) == 0) {
+    for (uint8_t i = TUNE_OFF; i <= TEST_BACK; ++i) {
+        if (names[i] && length == strlen(names[i]) && memcmp(command->line, names[i], length) == 0) {
             *mode = i;
             return true;
         }

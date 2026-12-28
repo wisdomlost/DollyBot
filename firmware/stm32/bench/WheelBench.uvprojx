@@ -1,0 +1,99 @@
+<?xml version='1.0' encoding='utf-8'?>
+<Project xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="project_projx.xsd">
+  <SchemaVersion>2.1</SchemaVersion>
+  <Header>### uVision Project, (C) Keil Software</Header>
+  <Targets>
+    <Target>
+      <TargetName>WheelBench_F405</TargetName>
+      <ToolsetNumber>0x4</ToolsetNumber>
+      <ToolsetName>ARM-ADS</ToolsetName>
+      <uAC6>1</uAC6>
+      <TargetOption>
+        <TargetCommonOption>
+          <Device>STM32F405RGTx</Device>
+          <Vendor>STMicroelectronics</Vendor>
+          <Cpu>IRAM(0x20000000,0x20000) IROM(0x08000000,0xC0000) CPUTYPE("Cortex-M4") FPU2 CLOCK(84000000) ELITTLE</Cpu>
+          <FlashDriverDll>UL2CM3(-S0 -C0 -P0 -FD20000000 -FC1000 -FN1 -FF0STM32F4xx_1024 -FS08000000 -FL0100000 -FP0($$Device:STM32F405RGTx$CMSIS\Flash\STM32F4xx_1024.FLM))</FlashDriverDll>
+          <OutputDirectory>.\Objects\</OutputDirectory>
+          <OutputName>WheelBench</OutputName>
+          <CreateExecutable>1</CreateExecutable>
+          <CreateHexFile>1</CreateHexFile>
+          <DebugInformation>1</DebugInformation>
+          <ListingPath>.\Listings\</ListingPath>
+        </TargetCommonOption>
+        <DllOption>
+          <SimDllName>SARMCM3.DLL</SimDllName>
+          <SimDllArguments>-REMAP -MPU</SimDllArguments>
+          <SimDlgDll>DCM.DLL</SimDlgDll>
+          <SimDlgDllArguments>-pCM4</SimDlgDllArguments>
+          <TargetDllName>SARMCM3.DLL</TargetDllName>
+          <TargetDllArguments>-MPU</TargetDllArguments>
+          <TargetDlgDll>TCM.DLL</TargetDlgDll>
+          <TargetDlgDllArguments>-pCM4</TargetDlgDllArguments>
+        </DllOption>
+        <TargetArmAds>
+          <ArmAdsMisc>
+            <AdsCpuType>"Cortex-M4"</AdsCpuType>
+            <RvctClst>0</RvctClst>
+            <useUlib>0</useUlib>
+            <uClangAs>0</uClangAs>
+            <hadFPU>1</hadFPU>
+          </ArmAdsMisc>
+          <Cads>
+            <Optim>2</Optim>
+            <wLevel>3</wLevel>
+            <v6Lang>3</v6Lang>
+            <VariousControls>
+              <MiscControls>-I../src -I../board -I../../shared -I../vendor/st -I../vendor/cmsis -std=c11 -mfpu=fpv4-sp-d16 -mfloat-abi=hard</MiscControls>
+              <Define>STM32F405xx</Define>
+              <Undefine />
+              <IncludePath>..\src;..\board;..\..\shared;..\vendor\st;..\vendor\cmsis</IncludePath>
+            </VariousControls>
+          </Cads>
+          <LDads>
+            <umfTarg>0</umfTarg>
+            <ScatterFile>..\MDK-ARM\DollyBot.sct</ScatterFile>
+            <Misc>--map --info=sizes</Misc>
+          </LDads>
+        </TargetArmAds>
+      </TargetOption>
+      <Groups>
+        <Group>
+          <GroupName>Bench only</GroupName>
+          <Files>
+            <File>
+              <FileName>main.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>main.c</FilePath>
+            </File>
+            <File>
+              <FileName>wheel_bench.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>wheel_bench.c</FilePath>
+            </File>
+            <File>
+              <FileName>wheel_bench.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>wheel_bench.h</FilePath>
+            </File>
+          </Files>
+        </Group>
+        <Group>
+          <GroupName>STM32F405</GroupName>
+          <Files>
+            <File>
+              <FileName>board.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\board\board.c</FilePath>
+            </File>
+            <File>
+              <FileName>startup_stm32f405xx.s</FileName>
+              <FileType>2</FileType>
+              <FilePath>..\vendor\st\startup_stm32f405xx.s</FilePath>
+            </File>
+          </Files>
+        </Group>
+      </Groups>
+    </Target>
+  </Targets>
+</Project>

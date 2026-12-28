@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -378,6 +379,20 @@ internal fun DeviceScreen(state: DeviceUiState, actions: DollyBotActions) {
     val connecting = state.connection == ConnectionStatus.Connecting
     PageStatus(stringResource(if (state.live) R.string.live_connection else R.string.interface_preview))
     if (state.live) {
+        if (!connected && !connecting) {
+            Panel {
+                var host by remember { mutableStateOf("") }
+                var key by remember { mutableStateOf("") }
+                Text("ESP32-S3 · 同一私有热点", style = MaterialTheme.typography.titleMedium)
+                OutlinedTextField(host, { host = it.trim() }, singleLine = true,
+                    label = { Text("S3 的 IPv4 地址") })
+                OutlinedTextField(key, { key = it }, singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    label = { Text("App 配对密钥（与热点密码分开）") })
+                PlaceholderButton("连接 S3", { actions.connectWifi(host, key) },
+                    enabled = host.isNotBlank() && key.matches(Regex("[A-Za-z0-9_-]{16,63}")))
+            }
+        }
         Panel {
             Text(stringResource(R.string.paired_devices), style = MaterialTheme.typography.titleMedium)
             for (device in state.pairedDevices) {
@@ -421,8 +436,8 @@ internal fun DeviceScreen(state: DeviceUiState, actions: DollyBotActions) {
             stringResource(if (connected || connecting) R.string.disconnect else R.string.connect),
             if (connected || connecting) actions::disconnect else actions::connect,
             modifier = Modifier.align(Alignment.End),
-            enabled = state.live && state.available &&
-                (connected || connecting || !state.permissionGranted || state.selectedAddress != null)
+            enabled = state.live && (connected || connecting ||
+                (state.available && (!state.permissionGranted || state.selectedAddress != null)))
         )
         if (connected) {
             HorizontalDivider()
@@ -433,6 +448,7 @@ internal fun DeviceScreen(state: DeviceUiState, actions: DollyBotActions) {
             stringResource(R.string.calibration_status),
             stringResource(state.calibrationLabel)
         )
+        Text("先固定车头并静止 5 秒，采集零偏期间不要碰车。移动后重新计时。")
         PlaceholderButton(
             stringResource(R.string.calibrate),
             actions::calibrate,

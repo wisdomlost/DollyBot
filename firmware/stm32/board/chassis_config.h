@@ -1,11 +1,12 @@
 #pragma once
-/* 单位为毫米/计数。直推距离除以四轮向前计数增量之和。0 表示待标定。 */
-#define 惯导系数 0.0f
-/* Wiring polarity, only change if a wheel counts backward on a forward push. */
+/* 暂用相对单位 U/计数。换算毫米时填直推毫米数除以四轮计数增量之和。0 禁止行驶。 */
+#define 惯导系数 0.0005f
+/* LF, RF, LR, RR. Forward rolling must give positive counts on every wheel. */
 #define ENCODER_POLARITIES                                                                         \
-    { 1, 1, 1, 1 }
+    { 1, -1, 1, -1 }
+/* Forward DIR levels in LF, RF, LR, RR order. Left motors are mirrored. */
 #define MOTOR_POLARITIES                                                                           \
-    { 1, 1, 1, 1 }
+    { -1, 1, -1, 1 }
 #define GYRO_CLOCKWISE_SIGN (-1.0f)
 #define PAN_LIMIT_DEG 60.0f
 #define TILT_LIMIT_DEG 40.0f

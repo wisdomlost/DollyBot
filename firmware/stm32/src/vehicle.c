@@ -1,4 +1,5 @@
 #include "vehicle.h"
+#include "control_config.h"
 #include "power_config.h"
 #include "wire.h"
 #include "tuning_wire.h"
@@ -18,6 +19,10 @@ static uint32_t run_id, last_sample, still_ms, next_power_status;
 static uint16_t motion_seq, fence, status_seq, tuning_seq;
 static uint32_t next_tuning, tuning_refreshed;
 static uint8_t tuning_mode;
+static uint8_t deck_mode, deck_profile;
+static uint32_t deck_refreshed, next_deck, esp_packets;
+static uint16_t deck_seq;
+static bool deck_seen;
 static uint8_t teaching;
 static bool authorized, calibrated, healthy, timed_out, voltage_ok, servo_requested;
 static float bias, stationary_mean, requested_pan, requested_tilt;
@@ -33,10 +38,19 @@ typedef struct {
 static Reply cache[32];
 static unsigned cache_index;
 static bool resample_after_save;
+/* Tests own the chassis only while no App session exists. Never persist a run. */
+static struct {
+    bool active, zeroing, ready, seen_go, has_seq, panel;
+    uint8_t profile, direction;
+    uint16_t seq;
+    uint32_t ready_at, end, last_go;
+    Pose origin, target;
+} trial;
 
 static bool playing(void) { return player.phase >= RETURNING && player.phase <= PLAYING; }
 static void halt(void) {
     board_stop();
+    trial.ready = false;
     authorized = false;
     manual = (Twist){0};
     memset(chassis.integral, 0, sizeof chassis.integral);
@@ -46,7 +60,15 @@ static void halt(void) {
         player.phase = IDLE;
     run_id = 0;
 }
+static void leave_tests(void) {
+    if (!trial.active) return;
+    halt();
+    memset(&trial, 0, sizeof trial);
+    calibrated = false;
+    frame_id = 0;
+}
 void vehicle_link_lost(void) {
+    leave_tests();
     halt();
     store_abort();
     session = 0;
@@ -62,6 +84,14 @@ void vehicle_init(void) {
     motor_overload_ms = gimbal_overload_ms = 0;
     voltage_ok = power_sample_valid = false;
     tuning_mode = TUNE_OFF;
+    deck_mode = deck_profile = 0;
+    deck_seen = false;
+    esp_packets = 0;
+    calibrated = healthy = timed_out = resample_after_save = false;
+    still_ms = stationary_count = frame_id = 0;
+    stationary_mean = bias = 0;
+    chassis = (Chassis){0};
+    player = (Player){0};
 }
 static void emit(uint8_t type, uint16_t seq, const uint8_t *data, unsigned n, Reply *saved) {
     uint8_t packet[48];
@@ -110,10 +140,13 @@ static void power_status(const Sensors *s) {
     p[9] = power_faults | (power_sample_valid && !voltage_ok ? POWER_BATTERY_RANGE : 0);
     emit(POWER_STATUS, ++status_seq, p, sizeof p, NULL);
 }
-static void tuning_sample(const Sensors *s, const float duty[4], float rate_target, uint32_t now) {
+static void tuning_sample(const Sensors *s, const float duty[4], Twist v, uint32_t now, bool panel) {
+    uint8_t group = panel ? deck_mode : tuning_mode;
     bool configured = geometry_valid(&geometry);
     bool pose_valid = healthy && calibrated;
-    bool yaw_active = authorized && playing();
+    bool test_pose = trial.active && trial.profile >= TEST_YAW && trial.profile <= TEST_Y;
+    bool yaw_active = authorized && (playing() || test_pose);
+    float target_yaw = test_pose ? trial.target.yaw : player.target_yaw;
     float values[TUNE_MAX_CHANNELS] = {(float)now};
     values[TUNE_FLAGS] = (float)((authorized ? TUNE_DRIVE_AUTHORIZED : 0) |
                                  (healthy ? TUNE_IMU_VALID : 0) |
@@ -121,27 +154,54 @@ static void tuning_sample(const Sensors *s, const float duty[4], float rate_targ
                                  (configured ? TUNE_GEOMETRY_VALID : 0) |
                                  (yaw_active ? TUNE_REPLAY_YAW_ACTIVE : 0) |
                                  (voltage_ok ? TUNE_VOLTAGE_OK : 0) |
-                                 (power_faults ? TUNE_POWER_FAULT : 0));
+                                 (power_faults ? TUNE_POWER_FAULT : 0) |
+                                 (trial.active ? TUNE_ACTIVE : 0) |
+                                 (trial.ready ? TUNE_READY : 0) |
+                                 (still_ms >= GYRO_ZERO_MS ? TUNE_STILL : 0) |
+                                 (session ? TUNE_APP : 0) |
+                                 (trial.active && trial.panel ? TUNE_DECK_OWNER : 0) |
+                                 (timed_out ? TUNE_TIMEOUT : 0));
     float *data = values + TUNE_DATA;
-    switch (tuning_mode) {
+    switch (group) {
     case TUNE_SPEED:
         for (unsigned i = 0; i < 4; ++i) {
             data[i] = chassis.setpoint[i];
-            data[4 + i] = pose_valid && configured ? chassis.wheel_speed[i] : 0;
+            data[4 + i] = healthy && configured ? chassis.wheel_speed[i] : 0;
             data[8 + i] = duty[i] * 100;
         }
         break;
     case TUNE_RATE:
-        data[0] = authorized ? rate_target : 0;
+        data[0] = authorized ? v.turn : 0;
         data[1] = healthy ? s->clockwise_dps - (calibrated ? bias : 0) : 0;
         data[2] = chassis.turn_output;
         break;
     case TUNE_ANGLE:
-        data[0] = yaw_active ? angle_delta(player.target_yaw, 0) : 0;
+        data[0] = yaw_active || test_pose ? angle_delta(target_yaw, 0) : 0;
         data[1] = pose_valid ? chassis.pose.yaw : 0;
-        data[2] = yaw_active ? angle_delta(player.target_yaw, chassis.pose.yaw) : 0;
-        data[3] = (float)player.phase;
+        data[2] = yaw_active || test_pose ? angle_delta(target_yaw, chassis.pose.yaw) : 0;
+        data[3] = test_pose ? v.turn : (float)player.phase;
         break;
+    case TUNE_X:
+    case TUNE_Y: {
+        bool x = group == TUNE_X;
+        Pose start = test_pose ? trial.origin : (Pose){0};
+        float tx = test_pose ? trial.target.x : player.target_x;
+        float ty = test_pose ? trial.target.y : player.target_y;
+        float dx = chassis.pose.x - start.x, dy = chassis.pose.y - start.y;
+        float theta = chassis.pose.yaw * 0.01745329252f;
+        data[0] = (test_pose || playing()) ? (x ? tx - start.x : ty - start.y) : 0;
+        data[1] = pose_valid ? (x ? dx : dy) : 0;
+        data[2] = test_pose || playing() ? data[0] - data[1] : 0;
+        data[3] = x ? v.right * cosf(theta) + v.forward * sinf(theta)
+                    : v.forward * cosf(theta) - v.right * sinf(theta);
+        data[4] = pose_valid ? (x ? dy : dx) : 0;
+        data[5] = test_pose || playing() ? angle_delta(target_yaw, chassis.pose.yaw) : 0;
+        data[6] = v.turn;
+        data[7] = (float)player.phase;
+        data[8] = pose_valid ? (x ? chassis.vx : chassis.vy) : 0;
+        data[9] = -loop_gain(x ? TEST_X : TEST_Y, 1) * data[8];
+        break;
+    }
     case TUNE_ODOM: {
         int64_t total = 0;
         for (unsigned i = 0; i < 4; ++i) {
@@ -152,24 +212,171 @@ static void tuning_sample(const Sensors *s, const float duty[4], float rate_targ
         data[5] = pose_valid ? chassis.pose.x : 0;
         data[6] = pose_valid ? chassis.pose.y : 0;
         data[7] = isfinite(geometry.odometry_scale) ? geometry.odometry_scale : 0;
+        data[8] = (float)still_ms;
+        data[9] = calibrated ? bias : stationary_mean;
+        data[10] = healthy ? s->clockwise_dps - (calibrated ? bias : 0) : 0;
+        data[11] = pose_valid ? chassis.pose.yaw : 0;
         break;
     }
     default:
         return;
     }
 
-    uint8_t payload[TUNE_MAX_PAYLOAD] = {tuning_mode}, frame[TUNE_MAX_PAYLOAD + 14];
-    unsigned count = tuning_channel_count(tuning_mode);
+    uint8_t payload[TUNE_MAX_PAYLOAD + 14] = {group}, frame[sizeof payload + 14];
+    unsigned count = tuning_channel_count(group);
     for (unsigned i = 0; i < count; ++i) {
         uint32_t bits;
         memcpy(&bits, &values[i], sizeof bits);
         put32(payload + 1 + 4 * i, bits);
     }
-    size_t length = wire_encode(frame, DOLLY_TUNING_TYPE, ++tuning_seq, 0, payload,
-                                (uint16_t)tuning_payload_size(tuning_mode));
+    unsigned n = tuning_payload_size(group);
+    if (panel) {
+        uint8_t *extra = payload + n;
+        extra[0] = deck_profile;
+        extra[1] = tuning_mode;
+        put32(extra + 2, esp_packets);
+        put16(extra + 6, power_sample_valid ? (uint16_t)lroundf(filtered_battery_v * 1000) : 0);
+        for (unsigned i = 0; i < 3; ++i) {
+            float factor = deck_profile <= TEST_RR ? 100000.0f : 100.0f;
+            put16(extra + 8 + 2 * i, (uint16_t)lroundf(loop_gain(deck_profile, i) * factor));
+        }
+        size_t len = wire_encode(frame, DOLLY_DECK_SAMPLE, ++tuning_seq, DECK_SESSION,
+                                 payload, (uint16_t)(n + 14));
+        board_deck_send(frame, (unsigned)len);
+        return;
+    }
+    size_t length = wire_encode(frame, DOLLY_TUNING_TYPE, ++tuning_seq, 0, payload, (uint16_t)n);
     board_send_tuning(frame, (unsigned)length);
 }
 static bool later(uint16_t a, uint16_t b) { return (int16_t)(a - b) > 0; }
+static void select_group(uint8_t group, uint32_t now, bool panel) {
+    uint8_t *mode = panel ? &deck_mode : &tuning_mode;
+    if (group != *mode) {
+        if (trial.active && trial.panel == panel) {
+            halt();
+            trial.profile = 0;
+        }
+        if (panel) next_deck = now;
+        else next_tuning = now;
+    }
+    if (!group && trial.panel == panel) leave_tests();
+    *mode = group;
+    if (panel) deck_refreshed = now;
+    else tuning_refreshed = now;
+}
+static bool test_power_ok(void) {
+    return healthy && voltage_ok && !power_faults && geometry_valid(&geometry);
+}
+static void restart_bias_window(void) {
+    still_ms = stationary_count = 0;
+    stationary_mean = 0;
+}
+static void test_action(uint8_t cmd, uint16_t seq, uint32_t now, bool panel) {
+    /* A phone session has exclusive control, including during teaching/upload. */
+    if (session || store_busy() || cmd < TEST_ZERO || cmd > TEST_BACK) return;
+    if (trial.active && trial.panel != panel) return;
+    if (cmd == TEST_MAIN) { leave_tests(); return; }
+    if (cmd == TEST_STOP) {
+        if (trial.active) {
+            halt();
+            trial.zeroing = false;
+        }
+        return;
+    }
+    if (trial.has_seq && !later(seq, trial.seq)) return;
+    if (cmd == TEST_GO || cmd == TEST_BACK) {
+        if (!trial.active) return;
+        trial.seq = seq;
+        trial.last_go = now;
+        trial.seen_go = true;
+        if (!test_power_ok() || trial.zeroing ||
+            now - (panel ? deck_refreshed : tuning_refreshed) >= TUNE_SELECTION_MS ||
+            !trial.profile || (panel ? deck_mode : tuning_mode) != test_group(trial.profile)) {
+            halt();
+            return;
+        }
+        if (authorized) {
+            if (trial.direction != cmd || (int32_t)(deadline - now) <= 0 ||
+                (int32_t)(trial.end - now) <= 0) {
+                halt();
+                return;
+            }
+        } else {
+            if (!trial.ready || now - trial.ready_at >= 15000 || still_ms < 300 ||
+                (trial.profile >= TEST_TURN && !calibrated)) {
+                trial.ready = false;
+                return;
+            }
+            trial.ready = false;
+            trial.direction = cmd;
+            trial.target = trial.origin = chassis.pose;
+            float sign = cmd == TEST_GO ? 1.0f : -1.0f;
+            if (trial.profile == TEST_YAW) trial.target.yaw += sign * TEST_ANGLE_DEG;
+            if (trial.profile == TEST_X) trial.target.x += sign * TEST_X_U;
+            if (trial.profile == TEST_Y) trial.target.y += sign * TEST_Y_U;
+            trial.end = now + (trial.profile <= TEST_ALL ? TEST_WHEEL_MS :
+                               trial.profile == TEST_TURN ? TEST_RATE_MS : TEST_POSE_MS);
+            timed_out = false;
+            authorized = true;
+        }
+        deadline = trial.end - now < 500u ? trial.end : now + 500u;
+        return;
+    }
+    if (authorized) { halt(); return; }
+    select_group(test_group(cmd), now, panel);
+    if (trial.seen_go && now - trial.last_go < 500) return;
+    if (trial.zeroing && cmd != TEST_ZERO) return;
+    if (!test_power_ok() || (cmd >= TEST_TURN && !(trial.active && calibrated))) return;
+    trial.has_seq = trial.active = true;
+    trial.panel = panel;
+    trial.seq = seq;
+    trial.profile = 0;
+    trial.ready = false;
+    timed_out = false;
+    player.phase = IDLE;
+    if (cmd <= TEST_ALL) {
+        calibrated = false;
+        frame_id = 0;
+    }
+    if (cmd == TEST_ZERO) {
+        halt();
+        trial.zeroing = true;
+        restart_bias_window();
+    } else if (still_ms >= 300) {
+        trial.ready = true;
+        trial.ready_at = now;
+        trial.profile = cmd;
+        trial.target = trial.origin = chassis.pose;
+    }
+}
+void vehicle_deck_lost(void) {
+    select_group(TUNE_OFF, board_now(), true);
+    deck_seen = false;
+}
+void vehicle_deck_frame(const uint8_t *f) {
+    if (f[2] != 1 || f[3] != DOLLY_DECK_REQUEST || u32(f + 8) != DECK_SESSION ||
+        u16(f + 6) != 3) return;
+    uint16_t seq = u16(f + 4);
+    uint8_t cmd = f[12], profile = f[13], field = f[14];
+    uint32_t now = board_now();
+    if (deck_seen && !later(seq, deck_seq) && cmd != TEST_STOP && cmd != TUNE_OFF) return;
+    deck_seen = true;
+    deck_seq = seq;
+    if (cmd == TUNE_OFF) { vehicle_deck_lost(); return; }
+    if (cmd <= TUNE_LAST && test_group(profile) == cmd) {
+        if (profile != deck_profile && trial.active && trial.panel) halt();
+        deck_profile = profile;
+        select_group(cmd, now, true);
+    } else if (cmd == DECK_MINUS || cmd == DECK_PLUS) {
+        if (deck_mode && profile == deck_profile && !authorized && !trial.ready &&
+            !trial.zeroing && !session && !store_busy() && still_ms >= 300 &&
+            (!trial.active || trial.panel) && now - deck_refreshed < TUNE_SELECTION_MS)
+            adjust_loop_gain(profile, field, cmd == DECK_PLUS ? 1 : -1);
+    } else if (cmd == TEST_STOP || cmd == TEST_MAIN ||
+               (deck_mode && profile == deck_profile && (cmd == profile || cmd == TEST_GO ||
+                 cmd == TEST_BACK) && now - deck_refreshed < TUNE_SELECTION_MS))
+        test_action(cmd, seq, now, true);
+}
 void vehicle_frame(const uint8_t *f) {
     uint32_t sid = u32(f + 8), now = board_now();
     unsigned n = u16(f + 6);
@@ -178,19 +385,21 @@ void vehicle_frame(const uint8_t *f) {
     const uint8_t *p = f + 12;
     if (f[2] != 1)
         return;
+    ++esp_packets;
     if (type == DOLLY_TUNING_SELECT) {
-        if (!sid && n == 1 && p[0] <= TUNE_ODOM) {
-            if (tuning_mode != p[0])
-                next_tuning = now;
-            tuning_mode = p[0];
-            tuning_refreshed = now;
-        }
+        if (!sid && n == 1 && p[0] <= TUNE_LAST)
+            select_group(p[0], now, false);
+        return;
+    }
+    if (type == DOLLY_TUNING_ACTION) {
+        if (!sid && n == 1) test_action(*p, seq, now, false);
         return;
     }
     if (!sid)
         return;
     if (type == HELLO && !n && session != sid) {
         vehicle_link_lost();
+        if (!calibrated) restart_bias_window();
         session = sid;
         started = now;
         fence = seq;
@@ -251,7 +460,8 @@ void vehicle_frame(const uint8_t *f) {
         case CALIBRATE:
             if (n)
                 result = BAD_ARG;
-            else if (teaching || playing() || store_busy() || still_ms < 600 || !healthy)
+            else if (authorized || teaching || playing() || store_busy() ||
+                     still_ms < GYRO_ZERO_MS || !healthy)
                 result = BAD_STATE;
             else {
                 halt();
@@ -263,6 +473,7 @@ void vehicle_frame(const uint8_t *f) {
                     break;
                 }
                 chassis.pose.x = chassis.pose.y = chassis.pose.yaw = 0;
+                chassis.vx = chassis.vy = 0;
                 value = frame_id;
                 player.phase = IDLE;
                 sample_after = true;
@@ -479,21 +690,35 @@ void vehicle_tick(Sensors s, uint32_t ms) {
     for (unsigned i = 0; i < 4; ++i)
         quiet = quiet && s.counts[i] == 0;
     if (quiet) {
-        if (stationary_count < 1000)
+        if (still_ms < GYRO_ZERO_MS) {
             ++stationary_count;
-        stationary_mean += (s.clockwise_dps - stationary_mean) / stationary_count;
+            stationary_mean += (s.clockwise_dps - stationary_mean) / stationary_count;
+        }
         if (still_ms < 60000)
             still_ms += ms;
-    } else {
-        still_ms = stationary_count = 0;
-        stationary_mean = 0;
+    } else
+        restart_bias_window();
+    if (tuning_mode && now - tuning_refreshed >= TUNE_SELECTION_MS)
+        select_group(TUNE_OFF, now, false);
+    if (deck_mode && now - deck_refreshed >= TUNE_SELECTION_MS)
+        vehicle_deck_lost();
+    if (trial.ready && (now - trial.ready_at >= 15000 || !quiet))
+        trial.ready = false;
+    if (trial.zeroing && still_ms >= GYRO_ZERO_MS && test_power_ok()) {
+        trial.zeroing = false;
+        bias = stationary_mean;
+        chassis = (Chassis){0};
+        calibrated = true;
     }
     if (healthy && calibrated)
         estimate(&chassis, &geometry, s.counts, s.clockwise_dps - bias, ms * .001f);
+    else if (healthy && geometry_valid(&geometry))
+        estimate_wheels(&chassis, &geometry, s.counts, ms * .001f);
     if (!healthy)
         calibrated = false;
     if (!healthy || !voltage_ok || power_faults) {
         bool active = playing();
+        leave_tests();
         halt();
         if (active)
             player.phase = TRACK_FAULT;
@@ -504,6 +729,8 @@ void vehicle_tick(Sensors s, uint32_t ms) {
     }
     if (session && now - last_contact >= 3000)
         vehicle_link_lost();
+    if (authorized && trial.active && (int32_t)(now - trial.end) >= 0)
+        halt();
     if (authorized && (int32_t)(now - deadline) >= 0) {
         halt();
         timed_out = true;
@@ -519,7 +746,25 @@ void vehicle_tick(Sensors s, uint32_t ms) {
     }
     float duty[4] = {0};
     if (authorized) {
-        wheel_control(&chassis, &geometry, v, ms * .001f, duty);
+        float sign = trial.direction == TEST_GO ? 1.0f : -1.0f;
+        if (trial.active && trial.profile <= TEST_ALL) {
+            float speed = sign * TEST_SPEED_U_S;
+            float targets[4] = {speed, speed, speed, speed};
+            unsigned mask = trial.profile == TEST_ALL ? 0xfu : 1u << (trial.profile - TEST_LF);
+            wheel_speed_control(&chassis, &geometry, targets, mask, ms * .001f, duty);
+        } else {
+            if (trial.active) {
+                if (trial.profile == TEST_TURN)
+                    v.turn = sign * TEST_RATE_DPS;
+                else {
+                    Twist world = pose_feedback(&chassis, &trial.target);
+                    if (trial.profile == TEST_YAW)
+                        world.right = world.forward = 0;
+                    v = body_command(world, chassis.pose.yaw, TEST_MOVE_LIMIT, TEST_TURN_LIMIT);
+                }
+            }
+            wheel_control(&chassis, &geometry, v, ms * .001f, duty);
+        }
         board_drive(duty, deadline);
     }
     if (servo_requested) {
@@ -536,10 +781,12 @@ void vehicle_tick(Sensors s, uint32_t ms) {
         power_status(&s);
         next_power_status = now + 200;
     }
-    if (tuning_mode && now - tuning_refreshed >= TUNE_SELECTION_MS)
-        tuning_mode = TUNE_OFF;
     if (tuning_mode && (int32_t)(now - next_tuning) >= 0) {
-        tuning_sample(&s, duty, v.turn, now);
+        tuning_sample(&s, duty, v, now, false);
         next_tuning = now + TUNE_PERIOD_MS;
+    }
+    if (deck_mode && (int32_t)(now - next_deck) >= 0) {
+        tuning_sample(&s, duty, v, now, true);
+        next_deck = now + 100;
     }
 }

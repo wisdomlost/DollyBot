@@ -1,10 +1,13 @@
 #include "platform.h"
 #include "chassis_config.h"
 #include "control_config.h"
+#include "motor_map.h"
 #include "stm32f405xx.h"
 #include <math.h>
 
-const Geometry geometry = {惯导系数, 500, 600, WHEEL_SPEED_KP, WHEEL_SPEED_KI, MOTOR_POLARITIES};
+const Geometry geometry = {惯导系数, MAX_WHEEL_SPEED, MAX_WHEEL_ACCEL, MOTOR_POLARITIES};
+/* LF, RF, LR, RR. Hand rotation on this car confirmed RF on TIM1 and RR on TIM3. */
+static TIM_TypeDef *const encoder_timers[4] = {TIM2, TIM1, TIM4, TIM3};
 static const int encoder_polarity[4] = ENCODER_POLARITIES;
 /* Keil Watch: cumulative signed quadrature counts even before calibration. */
 volatile int64_t wheel_counts[4];
@@ -61,6 +64,62 @@ static void fatal(void) {
 }
 void HardFault_Handler(void) { fatal(); }
 void NMI_Handler(void) { fatal(); }
+/* U20: dedicated 3.3 V UART4. The optional panel never blocks USART3 or the control tick. */
+static volatile uint8_t panel_rx[128], panel_tx[256];
+static volatile unsigned panel_in, panel_out, panel_head, panel_tail;
+static volatile bool panel_lost;
+void board_deck_init(void) {
+    RCC->APB1ENR |= RCC_APB1ENR_UART4EN;
+    pin(GPIOC, 10, 2, 8);
+    pin(GPIOC, 11, 2, 8);
+    GPIOC->PUPDR = (GPIOC->PUPDR & ~(3u << 22)) | (1u << 22);
+    UART4->BRR = 365;
+    UART4->CR1 = USART_CR1_UE | USART_CR1_RE | USART_CR1_TE | USART_CR1_RXNEIE;
+    NVIC_SetPriority(UART4_IRQn, 4);
+    NVIC_EnableIRQ(UART4_IRQn);
+}
+void UART4_IRQHandler(void) {
+    uint32_t sr = UART4->SR;
+    if (sr & (USART_SR_ORE | USART_SR_NE | USART_SR_FE | USART_SR_RXNE)) {
+        uint8_t byte = (uint8_t)UART4->DR;
+        unsigned next = (panel_in + 1) % sizeof panel_rx;
+        if (next == panel_out || (sr & (USART_SR_ORE | USART_SR_NE | USART_SR_FE)))
+            panel_lost = true;
+        else {
+            panel_rx[panel_in] = byte;
+            panel_in = next;
+        }
+    }
+    if ((sr & USART_SR_TXE) && (UART4->CR1 & USART_CR1_TXEIE)) {
+        if (panel_head == panel_tail)
+            UART4->CR1 &= ~USART_CR1_TXEIE;
+        else {
+            UART4->DR = panel_tx[panel_tail];
+            panel_tail = (panel_tail + 1) % sizeof panel_tx;
+        }
+    }
+}
+int board_deck_receive(void) {
+    if (panel_lost) {
+        panel_out = panel_in;
+        panel_lost = false;
+        return -2;
+    }
+    if (panel_out == panel_in) return -1;
+    int byte = panel_rx[panel_out];
+    panel_out = (panel_out + 1) % sizeof panel_rx;
+    return byte;
+}
+void board_deck_send(const uint8_t *p, unsigned n) {
+    if (panel_head != panel_tail || n >= sizeof panel_tx) return;
+    unsigned head = panel_head;
+    while (n--) {
+        panel_tx[head] = *p++;
+        head = (head + 1) % sizeof panel_tx;
+    }
+    panel_head = head;
+    UART4->CR1 |= USART_CR1_TXEIE;
+}
 void USART3_IRQHandler(void) {
     uint32_t status = USART3->SR;
     if (status & (USART_SR_ORE | USART_SR_FE | USART_SR_NE)) {
@@ -161,6 +220,21 @@ static void imu_read(uint8_t reg, uint8_t *p, unsigned n) {
         *p++ = spi(0);
     gpio(GPIOC, 12, true);
 }
+bool board_imu_fresh(void) {
+    if (!imu_ok)
+        return false;
+    /* ICM-42688-P INT_STATUS is read-to-clear. At 1 kHz, allow a new frame
+       even if the first SysTick arrives immediately after the first read. */
+    enum { INT_STATUS = 0x2d, DATA_RDY_INT = 1u << 3 };
+    uint8_t status;
+    spi_error = false;
+    imu_read(INT_STATUS, &status, 1);
+    if (spi_error || status == 0xff)
+        return false;
+    delay_ms(3);
+    imu_read(INT_STATUS, &status, 1);
+    return !spi_error && status != 0xff && (status & DATA_RDY_INT);
+}
 static int16_t signed_be(const uint8_t *p) { return (int16_t)(p[0] * 256 + p[1]); }
 static void encoder(TIM_TypeDef *t) {
     t->ARR = 0xffff;
@@ -196,10 +270,9 @@ static bool adc_voltage(unsigned channel, float *voltage) {
 }
 Sensors board_sample(void) {
     static uint16_t previous[4];
-    TIM_TypeDef *timers[4] = {TIM2, TIM3, TIM4, TIM1};
     Sensors s = {0};
     for (unsigned i = 0; i < 4; ++i) {
-        uint16_t now = (uint16_t)timers[i]->CNT;
+        uint16_t now = (uint16_t)encoder_timers[i]->CNT;
         s.counts[i] = (int16_t)((int16_t)(now - previous[i]) * encoder_polarity[i]);
         previous[i] = now;
         wheel_counts[i] += s.counts[i];
@@ -230,7 +303,7 @@ Sensors board_sample(void) {
         }
     }
     s.accel_g = sqrtf(acc2);
-    s.clockwise_dps = GYRO_CLOCKWISE_SIGN * signed_be(data + 10) * (1000.0f / 32768);
+    s.clockwise_dps = GYRO_CLOCKWISE_SIGN * signed_be(data + 10) * (2000.0f / 32768);
     s.valid = clock_ok && imu_ok && sane && !spi_error;
     return s;
 }
@@ -241,14 +314,18 @@ void board_drive(const float duty[4], uint32_t deadline) {
         __enable_irq();
         return;
     }
-    gpio(GPIOB, 0, duty[0] >= 0);
-    gpio(GPIOB, 1, duty[1] >= 0);
-    gpio(GPIOC, 4, duty[2] >= 0);
-    gpio(GPIOC, 5, duty[3] >= 0);
-    TIM8->CCR1 = (unsigned)(fabsf(duty[0]) * 4199);
-    TIM8->CCR2 = (unsigned)(fabsf(duty[1]) * 4199);
-    TIM8->CCR3 = (unsigned)(fabsf(duty[2]) * 4199);
-    TIM8->CCR4 = (unsigned)(fabsf(duty[3]) * 4199);
+    const float ch1 = duty[motor_wheel_by_channel[0]];
+    const float ch2 = duty[motor_wheel_by_channel[1]];
+    const float ch3 = duty[motor_wheel_by_channel[2]];
+    const float ch4 = duty[motor_wheel_by_channel[3]];
+    gpio(GPIOB, 0, ch1 >= 0);
+    gpio(GPIOB, 1, ch2 >= 0);
+    gpio(GPIOC, 4, ch3 >= 0);
+    gpio(GPIOC, 5, ch4 >= 0);
+    TIM8->CCR1 = (unsigned)(fabsf(ch1) * 4199);
+    TIM8->CCR2 = (unsigned)(fabsf(ch2) * 4199);
+    TIM8->CCR3 = (unsigned)(fabsf(ch3) * 4199);
+    TIM8->CCR4 = (unsigned)(fabsf(ch4) * 4199);
     drive_until = deadline;
     loop_until = milliseconds + 25;
     drive_on = true;
@@ -323,10 +400,8 @@ void board_init(void) {
     pin(GPIOB, 7, 2, 2);
     pin(GPIOA, 8, 2, 1);
     pin(GPIOA, 9, 2, 1);
-    encoder(TIM1);
-    encoder(TIM2);
-    encoder(TIM3);
-    encoder(TIM4);
+    for (unsigned i = 0; i < 4; ++i)
+        encoder(encoder_timers[i]);
     for (unsigned i = 6; i <= 9; ++i)
         pin(GPIOC, i, 2, 3);
     pin(GPIOB, 0, 1, 0);
@@ -358,13 +433,15 @@ void board_init(void) {
     imu_write(0x76, 0);
     uint8_t who;
     imu_read(0x75, &who, 1);
-    imu_write(0x4f, 0x26);
-    imu_write(0x50, 0x26); /* 1 kHz, 1000 dps and 8 g */
+    enum { GYRO_CONFIG0 = 0x06 }; /* XYZ +/-2000 dps, 1 kHz */
+    imu_write(0x4f, GYRO_CONFIG0);
+    imu_write(0x50, 0x26); /* 1 kHz, 8 g */
     imu_write(0x4e, 0x0f);
     delay_ms(50);
-    uint8_t power;
+    uint8_t power, gyro_config;
     imu_read(0x4e, &power, 1);
-    imu_ok = who == 0x47 && power == 0x0f && !spi_error;
+    imu_read(0x4f, &gyro_config, 1);
+    imu_ok = who == 0x47 && power == 0x0f && gyro_config == GYRO_CONFIG0 && !spi_error;
     pin(GPIOB, 10, 2, 7);
     pin(GPIOB, 11, 2, 7);
     USART3->BRR = 365;

@@ -68,8 +68,6 @@ static void protocol_task(void *arg)
     uint32_t handle = 0;
     int bytes_in_flight = 0;
     bool congested = false;
-    uint8_t last_tuning = TUNE_OFF;
-    TickType_t tuning_sent = 0;
 
     for (;;) {
         spp_event_t event;
@@ -114,15 +112,10 @@ static void protocol_task(void *arg)
             protocol.reply_count = 0;
         }
 
-        TickType_t now = xTaskGetTickCount();
-        uint8_t tuning = vofa_wifi_mode();
-        if (tuning != last_tuning || (tuning && now - tuning_sent >= pdMS_TO_TICKS(TUNE_REFRESH_MS))) {
-            uint8_t request[DOLLY_TUNING_SELECT_FRAME_SIZE];
-            size_t length = dollybot_encode_tuning_selection(request, tuning);
-            stm32_uart_forward(request, length, DOLLY_TUNING_SELECT, false);
-            last_tuning = tuning;
-            tuning_sent = now;
-        }
+        uint8_t request[DOLLY_TUNING_SELECT_FRAME_SIZE];
+        size_t request_len = vofa_wifi_next_request(request);
+        if (request_len)
+            stm32_uart_forward(request, request_len, request[3], false);
 
         uint8_t uart_data[256];
         int uart_length = stm32_uart_read(uart_data, sizeof(uart_data));

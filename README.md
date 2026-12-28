@@ -1,11 +1,13 @@
 # DollyBot 可编程运镜车
 
-整车从 Android App 经经典蓝牙 SPP 连接 ESP32，再经 USART3 将指令送到 STM32F405。STM32 根据四个磁编码器估计平移，根据 ICM-42688-P 估计航向，控制麦轮底盘与两轴云台。
+**首次接手请先读 [DollyBot 调车手册](docs/tuning.md)**。按四轮速度、角速度、航向、X/Y 位置的顺序调参，最后用 App 验收示教和回放。静止采零期间不要动车。
+
+Android App 通过经典蓝牙 SPP 连接 ESP32，或通过私有 Wi-Fi 连接 ESP32-S3，再经 USART3 将指令送到 STM32F405。STM32 根据四个磁编码器估计平移，根据 ICM-42688-P 估计航向，控制麦轮底盘与两轴云台。
 
 - STM32 固件和调试入口为 [Keil 工程](firmware/stm32/MDK-ARM/DollyBot.uvprojx)，引脚和时钟配置见 [CubeMX 文件](firmware/stm32/DollyBot.ioc)。
-- 蓝牙固件在 `firmware/esp32/` 内运行 `idf.py build`。Android 工程在 `android/` 内运行 `.\gradlew.bat testDebugUnitTest assembleDebug`。
-- 首次调车只需填写一个距离参数 **惯导系数**。标定、录制、手动确认回放和验收步骤见[整车联调说明](docs/replay.md)。
-- [VOFA+ 无线调参](docs/vofa.md)记录 Wi-Fi 设置、波形通道和标定步骤。
+- 在 `firmware/esp32/` 或 `firmware/esp32s3_vofa/` 内配置并运行 `idf.py build`。S3 的手机入口需要在本机配置 `DOLLY_APP_KEY`。Android 工程在 `android/` 内运行 `.\gradlew.bat testDebugUnitTest assembleDebug`。
+- 当前里程系数是临时值，使用相对单位 U。标定、录制、手动确认回放和验收步骤见[整车联调说明](docs/replay.md)。
+- [VOFA+ 与 ParamDeck](docs/vofa.md)列出换电脑配置、调试板 CH1 接实车、CH2 单测 ESP32 和波形通道。调试板用同级目录 `ParamDeck` 的 `ctd_stm32_develop` 本版源码。
 
 ## 原有 ESP32 网页控制工程
 

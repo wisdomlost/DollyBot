@@ -92,10 +92,17 @@ static size_t encode(uint8_t *out, uint8_t type, uint16_t seq, uint32_t session,
 
 size_t dollybot_encode_tuning_selection(uint8_t output[DOLLY_TUNING_SELECT_FRAME_SIZE], uint8_t mode)
 {
-    if (mode > TUNE_ODOM) {
+    if (mode > TUNE_LAST) {
         return 0;
     }
     return encode(output, DOLLY_TUNING_SELECT, 0, 0, &mode, 1);
+}
+
+size_t dollybot_encode_test_action(uint8_t output[DOLLY_TUNING_SELECT_FRAME_SIZE], uint8_t action,
+                                  uint16_t seq)
+{
+    if (action < TEST_ZERO || action > TEST_BACK) return 0;
+    return encode(output, DOLLY_TUNING_ACTION, seq, 0, &action, 1);
 }
 
 void dollybot_close_session(uint32_t session, dollybot_forward_fn forward)

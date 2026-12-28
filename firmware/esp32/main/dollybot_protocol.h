@@ -40,6 +40,8 @@ typedef void (*dollybot_forward_fn)(const uint8_t *frame, size_t length, uint8_t
 
 enum { DOLLY_TUNING_SELECT_FRAME_SIZE = 15 };
 size_t dollybot_encode_tuning_selection(uint8_t output[DOLLY_TUNING_SELECT_FRAME_SIZE], uint8_t mode);
+size_t dollybot_encode_test_action(uint8_t output[DOLLY_TUNING_SELECT_FRAME_SIZE], uint8_t action,
+                                  uint16_t seq);
 void dollybot_close_session(uint32_t session, dollybot_forward_fn forward);
 
 // State starts zeroed for each SPP connection. False means the response queue is full.

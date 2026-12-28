@@ -2,7 +2,11 @@ package com.example.dollybot.connection
 
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
-import android.bluetooth.BluetoothSocket
+import java.io.Closeable
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -13,9 +17,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 
-/** One reader and one frame writer per RFCOMM connection. */
+/** One reader and one frame writer for either transport. */
 internal interface CarLink {
     suspend fun connect(device: BluetoothDevice)
+    suspend fun connectWifi(host: String, key: String) { error("Wi-Fi unavailable") }
     fun send(packet: Packet)
     fun discardControlPackets() = Unit
     fun close()
@@ -28,7 +33,7 @@ internal class BluetoothLink(
 ) : CarLink {
     private data class QueuedControl(val packet: Packet, val generation: Int)
 
-    @Volatile private var socket: BluetoothSocket? = null
+    @Volatile private var socket: Closeable? = null
     @Volatile private var closed = false
     @Volatile private var controlGeneration = 0
     private val urgent = Channel<Packet>(Channel.UNLIMITED)
@@ -50,14 +55,39 @@ internal class BluetoothLink(
         }
         connection.connect()
         if (closed) throw IOException("Connection cancelled")
+        startStreams(connection.inputStream, connection.outputStream)
+    }
+
+    override suspend fun connectWifi(host: String, key: String) = withContext(Dispatchers.IO) {
+        require(host.split('.').let { parts ->
+            parts.size == 4 && parts.all { it.length in 1..3 && it.all(Char::isDigit) &&
+                it.toIntOrNull() in 0..255 }
+        }) { "请填 S3 的 IPv4 地址" }
+        val connection = Socket()
+        socket = connection
+        if (closed) {
+            connection.close()
+            throw IOException("Connection cancelled")
+        }
+        connection.tcpNoDelay = true
+        connection.connect(InetSocketAddress(host, 9001), 3000)
+        connection.soTimeout = 2200
+        val input = connection.getInputStream()
+        val output = connection.getOutputStream()
+        pairWithS3(input, output, key)
+        connection.soTimeout = 0
+        if (closed) throw IOException("Connection cancelled")
+        startStreams(input, output)
+    }
+
+    private fun startStreams(input: InputStream, output: OutputStream) {
         reader = scope.launch(Dispatchers.IO) {
             try {
                 val decoder = PacketDecoder()
                 val bytes = ByteArray(1024)
-                val input = connection.inputStream
                 while (!closed) {
                     val length = input.read(bytes)
-                    if (length < 0) throw IOException("Bluetooth connection ended")
+                    if (length < 0) throw IOException("车辆连接已断开")
                     decoder.feed(bytes.copyOf(length)).forEach(receive)
                 }
             } catch (error: IOException) {
@@ -66,7 +96,6 @@ internal class BluetoothLink(
         }
         writer = scope.launch(Dispatchers.IO) {
             try {
-                val output = connection.outputStream
                 while (!closed) {
                     val packet = urgent.tryReceive().getOrNull() ?: select<Packet?> {
                         urgent.onReceive { it }

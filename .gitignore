@@ -1,6 +1,9 @@
 /firmware/esp32/build*/
 /firmware/esp32/sdkconfig*
 !/firmware/esp32/sdkconfig.defaults
+/firmware/esp32s3_vofa/build*/
+/firmware/esp32s3_vofa/sdkconfig*
+!/firmware/esp32s3_vofa/sdkconfig.defaults
 /firmware/stm32/MDK-ARM/Objects/
 /firmware/stm32/MDK-ARM/Listings/
 *.uvguix.*

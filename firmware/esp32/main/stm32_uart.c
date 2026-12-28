@@ -46,7 +46,8 @@ static void uart_tx_task(void *arg)
         if (frame.session_generation != atomic_load(&session_generation)) {
             continue;
         }
-        if ((frame.type == DOLLYBOT_MOTION || frame.type == 0x44 || frame.type == 0x45) &&
+        if ((frame.type == DOLLYBOT_MOTION || frame.type == DOLLY_TUNING_ACTION ||
+             frame.type == 0x44 || frame.type == 0x45) &&
             (frame.motion_generation != atomic_load(&motion_generation) ||
              xTaskGetTickCount() - frame.queued_at >= pdMS_TO_TICKS(MOTION_MAX_AGE_MS))) {
             continue;

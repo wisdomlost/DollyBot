@@ -147,6 +147,7 @@ internal enum class GimbalAxis(@param:StringRes val label: Int) {
 
 internal interface DollyBotActions {
     fun connect() = Unit
+    fun connectWifi(host: String, key: String) = Unit
     fun calibrate() = Unit
     fun setControlPageActive(active: Boolean) = Unit
     fun drive(direction: DriveDirection) = Unit

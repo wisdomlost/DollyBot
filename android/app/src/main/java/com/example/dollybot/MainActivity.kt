@@ -22,6 +22,14 @@ import com.example.dollybot.ui.theme.DollybotTheme
 class MainActivity : ComponentActivity() {
     private val session by lazy { ViewModelProvider(this)[DollyBotViewModel::class.java] }
     private var pendingBluetoothAction: () -> Unit = {}
+    private var pendingWifiAction: (() -> Unit)? = null
+    private val networkPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) pendingWifiAction?.invoke()
+        else android.widget.Toast.makeText(this, "连接 S3 需要本地网络权限", android.widget.Toast.LENGTH_LONG).show()
+        pendingWifiAction = null
+    }
     private val permissionRequest = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
@@ -45,6 +53,14 @@ class MainActivity : ComponentActivity() {
             override fun startRecording(mode: RecordingMode) = session.startRecording(mode)
             override fun sendTrajectory(id: String) = session.sendTrajectory(id)
             override fun refreshDevices() = withBluetoothPermission { session.refreshDevices() }
+            override fun connectWifi(host: String, key: String) {
+                val permission = "android.permission.ACCESS_LOCAL_NETWORK"
+                if (Build.VERSION.SDK_INT >= 37 && checkSelfPermission(permission) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    pendingWifiAction = { session.connectWifi(host, key) }
+                    networkPermission.launch(permission)
+                } else session.connectWifi(host, key)
+            }
             @SuppressLint("MissingPermission")
             override fun connect() = withBluetoothPermission {
                 val adapter = getSystemService(BluetoothManager::class.java)?.adapter

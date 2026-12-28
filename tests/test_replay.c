@@ -1,9 +1,14 @@
 #include "vehicle.h"
+#include "control_config.h"
 #include "power_config.h"
 #include "task_store.h"
 #include "wire.h"
 #include "dollybot_protocol.h"
 #include "vofa.h"
+#ifdef TEST_WITH_PARAMDECK
+#include "paramdeck_car.h"
+#include "usart.h"
+#endif
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -25,9 +30,10 @@ bool slot_program(unsigned slot, unsigned offset, const void *data, unsigned n) 
     memcpy(flash[slot] + offset, data, n);
     return true;
 }
-const Geometry geometry = {0.25f, 500, 600, .0018f, .002f, {1, 1, 1, 1}};
+const Geometry geometry = {0.25f, MAX_WHEEL_SPEED, MAX_WHEEL_ACCEL, {1, 1, 1, 1}};
 static uint32_t now, frame, last_deadline;
 static bool drive, servo;
+static float last_duty[4];
 static uint8_t last_status[34], last_ack[6], last_power[POWER_STATUS_SIZE];
 static const Sensors nominal_power = {
     .valid = true, .power_valid = true, .accel_g = 1, .battery_v = 12
@@ -35,6 +41,45 @@ static const Sensors nominal_power = {
 static uint16_t seq;
 static Decoder uart;
 static unsigned tuning_frames;
+static uint8_t panel_data[TUNE_MAX_PAYLOAD + 14];
+static unsigned panel_samples;
+#ifdef TEST_WITH_PARAMDECK
+UART_HandleTypeDef huart2;
+static bool panel_loop, knob_held;
+static uint8_t *panel_rx;
+uint32_t HAL_GetTick(void) { return now; }
+int PdBoardPort_KnobHeld(void) { return knob_held; }
+void ParamDeck_RequestRedraw(void) {}
+void PdCanvas_Clear(PdCanvas *c, PdColor color) { (void)c; (void)color; }
+void PdCanvas_DrawTextFit(PdCanvas *c, int x, int y, int w, const char *s, PdColor color, uint8_t scale) {
+    (void)c; (void)x; (void)y; (void)w; (void)s; (void)color; (void)scale;
+}
+int HAL_UART_Receive_IT(UART_HandleTypeDef *u, uint8_t *byte, unsigned n) {
+    assert(u == &huart2 && n == 1);
+    panel_rx = byte;
+    return HAL_OK;
+}
+int HAL_UART_Transmit_IT(UART_HandleTypeDef *u, uint8_t *p, unsigned n) {
+    static Decoder panel_decoder;
+    assert(u == &huart2 && n == 17);
+    for (unsigned i = 0; i < n; ++i) wire_feed(&panel_decoder, p[i], vehicle_deck_frame);
+    return HAL_OK;
+}
+#endif
+void board_deck_send(const uint8_t *p, unsigned n) {
+    assert(p[3] == DOLLY_DECK_SAMPLE && u32(p + 8) == DECK_SESSION);
+    assert(n == tuning_payload_size(p[12]) + 28 && wire_crc(p+2, n-4) == u16(p+n-2));
+    memcpy(panel_data, p + 12, n - 14);
+    ++panel_samples;
+#ifdef TEST_WITH_PARAMDECK
+    if (panel_loop) {
+        for (unsigned i = 0; i < n; ++i) {
+            *panel_rx = p[i];
+            PdCar_Rx(false);
+        }
+    }
+#endif
+}
 static float channels[TUNE_MAX_CHANNELS];
 static uint8_t captured_mode;
 static void capture_tuning(const uint8_t *payload, size_t payload_length) {
@@ -60,9 +105,10 @@ void board_stop(void) { drive = false; }
 void board_drive(const float duty[4], uint32_t until) {
     drive = true;
     ++motor_calls;
+    memcpy(last_duty, duty, sizeof last_duty);
     last_deadline = until;
     for (unsigned i = 0; i < 4; ++i)
-        assert(fabsf(duty[i]) <= 1.00001f);
+        assert(fabsf(duty[i]) <= PWM_LIMIT + .00001f);
 }
 void board_servo(float *pan, float *tilt, bool enable) {
     (void)pan;
@@ -156,6 +202,19 @@ static void test_storage(void) {
     }
     writes_before_failure = -1;
 }
+static void test_motor_polarity(void) {
+    Geometry mirrored = geometry;
+    mirrored.motor_sign[0] = mirrored.motor_sign[2] = -1;
+    for (int direction = -1; direction <= 1; direction += 2) {
+        Chassis c = {0};
+        float duty[4];
+        wheel_control(&c, &mirrored, (Twist){.forward = 100.0f * direction}, .005f, duty);
+        assert(duty[0] * direction < 0 && duty[1] * direction > 0);
+        assert(duty[2] * direction < 0 && duty[3] * direction > 0);
+        for (unsigned i = 0; i < 4; ++i)
+            assert(c.setpoint[i] * direction > 0);
+    }
+}
 static void test_kinematics(void) {
     Chassis c = {0};
     estimate(&c, &geometry, (int16_t[]){1, 1, 1, 1}, 0, .005f);
@@ -217,7 +276,12 @@ static void test_transport(void) {
     last_status[23] = 0xff;
     request(HELLO, NULL, 0);
     assert(last_status[23] == 0xff);
-    tick(150);
+    tick(500);
+    request(PING, NULL, 0);
+    tick(GYRO_ZERO_MS / 5 - 501);
+    request(CALIBRATE, NULL, 0);
+    ack(CALIBRATE, 1);
+    tick(1);
     request(CALIBRATE, NULL, 0);
     ack(CALIBRATE, 0);
     uint32_t id = u32(last_ack + 2);
@@ -295,7 +359,9 @@ static void test_transport(void) {
 static uint32_t connect_calibrated(void) {
     ++session;
     request(HELLO, NULL, 0);
-    tick(150);
+    tick(500);
+    request(PING, NULL, 0);
+    tick(500);
     request(CALIBRATE, NULL, 0);
     ack(CALIBRATE, 0);
     return u32(last_ack + 2);
@@ -485,14 +551,276 @@ static void test_vofa_tuning(void) {
     assert(tuning_frames == before);
 }
 
+static uint16_t trial_seq;
+static void act(uint8_t code) {
+    uint8_t packet[DOLLY_TUNING_SELECT_FRAME_SIZE];
+    size_t length = dollybot_encode_test_action(packet, code, ++trial_seq);
+    assert(length == sizeof packet && packet[3] == DOLLY_TUNING_ACTION);
+    forward(packet, length, DOLLY_TUNING_ACTION, false);
+}
+static void measured_rest(Sensors s, unsigned steps) {
+    while (steps--) {
+        if (!(steps % 50)) select_tuning(TUNE_ODOM);
+        sample(s, 5);
+        assert(!drive);
+    }
+}
+static void test_tuning_sequences(void) {
+    vofa_command_t parser = {0};
+    const char *names = "GO!\nGO \nZERO\nMAIN\nSTOP\nLF\nRF\nLR\nRR\nALL\nTURN\nYAW\nSTEPX\r\nSTEPY\nGO\nBACK\n";
+    uint8_t code, expected = TEST_ZERO;
+    for (; *names; ++names)
+        if (vofa_command_byte(&parser, (uint8_t)*names, &code)) assert(code == expected++);
+    assert(expected == TEST_BACK + 1);
+    vehicle_init();
+    bridge.session = 0;
+    tick(80);
+    act(TEST_TURN);
+    act(TEST_GO);
+    tick(4);
+    assert(!drive);
+    for (unsigned i = 0; i <= 4; ++i) {
+        act(TEST_LF + i);
+        tick(4);
+        assert(!drive && captured_mode == TUNE_SPEED && ((unsigned)channels[1] & TUNE_READY));
+        act(TEST_GO);
+        tick(4);
+        assert(drive);
+        for (unsigned j = 0; j < 4; ++j) {
+            assert((last_duty[j] > 0) == (i == j || i == 4));
+            assert((channels[2 + j] > 0) == (i == j || i == 4));
+        }
+        uint32_t end = last_deadline;
+        if (i == 0) {
+            --trial_seq;
+            act(TEST_GO); /* replaying one frame cannot extend the deadline */
+            select_tuning(TUNE_SPEED);
+            tick(96);
+            assert(!drive && now == end);
+            act(TEST_GO);
+            tick(4);
+            assert(!drive);
+        } else if (i == 4) {
+            for (unsigned k = 1; k <= TEST_WHEEL_MS / 100; ++k) {
+                tick(16);
+                select_tuning(TUNE_SPEED);
+                act(TEST_GO);
+                if (k < TEST_WHEEL_MS / 100) assert(drive);
+                tick(4);
+            }
+            assert(!drive); /* cyclic GO cannot restart */
+        } else {
+            act(TEST_STOP);
+            assert(!drive);
+        }
+        tick(110);
+    }
+    Sensors rest = nominal_power;
+    rest.clockwise_dps = .75f;
+    act(TEST_ZERO);
+    measured_rest(rest, 990);
+    Sensors moved = rest;
+    moved.counts[1] = 1;
+    sample(moved, 5);
+    measured_rest(rest, 999);
+    assert(!((unsigned)channels[1] & TUNE_CALIBRATED));
+    assert(!drive && channels[10] < 5000);
+    measured_rest(rest, 5);
+    assert(((unsigned)channels[1] & TUNE_CALIBRATED) && channels[10] >= 5000);
+    assert(channels[11] == .75f && channels[12] == 0);
+    act(TEST_TURN);
+    act(TEST_BACK);
+    tick_with(rest, 4);
+    assert(drive && captured_mode == TUNE_RATE && channels[2] == -TEST_RATE_DPS);
+    assert(last_duty[0] < 0 && last_duty[1] > 0);
+    select_tuning(TUNE_ANGLE);
+    assert(!drive);
+    tick_with(rest, 110);
+    act(TEST_YAW);
+    act(TEST_GO);
+    tick_with(rest, 4);
+    assert(drive && captured_mode == TUNE_ANGLE && channels[2] == TEST_ANGLE_DEG);
+    assert(channels[3] == 0 && channels[4] == TEST_ANGLE_DEG);
+    assert(channels[5] == fminf(TEST_TURN_LIMIT, TEST_ANGLE_DEG * YAW_KP));
+    act(TEST_STOP);
+    for (unsigned i = 0; i < 2; ++i) {
+        tick_with(rest, 110);
+        act(i ? TEST_Y : TEST_X);
+        act(TEST_GO);
+        tick_with(rest, 4);
+        assert(drive && captured_mode == (i ? TUNE_Y : TUNE_X));
+        assert(channels[2] == (i ? TEST_Y_U : TEST_X_U) && channels[3] == 0);
+        assert(last_duty[0] > 0 && (last_duty[1] > 0) == (i == 1));
+        moved = rest;
+        moved.counts[0] = moved.counts[3] = 1;
+        moved.counts[1] = moved.counts[2] = i ? 1 : -1;
+        tick_with(rest, 1); /* align with 20 ms telemetry before injecting four samples */
+        tick_with(moved, 4);
+        assert(channels[3] == 4 && channels[4] == channels[2] - 4 && channels[6] == 0);
+        assert(channels[10] > 0 &&
+               fabsf(channels[11] + (i ? POSITION_Y_KD : POSITION_X_KD) * channels[10]) < .0001f);
+        if (!i) act(TEST_STOP);
+    }
+    ++session;
+    request(HELLO, NULL, 0);
+    assert(!drive);
+    tick(80);
+    act(TEST_ALL);
+    act(TEST_GO);
+    tick(4);
+    assert(!drive && ((unsigned)channels[1] & TUNE_APP));
+    assert(!((unsigned)channels[1] & (TUNE_ACTIVE | TUNE_CALIBRATED)));
+    vehicle_link_lost();
+    act(TEST_ALL);
+    act(TEST_GO);
+    tick(4);
+    assert(drive);
+    sample((Sensors){0}, 5);
+    assert(!drive);
+    tick(80);
+    act(TEST_GO);
+    assert(!drive);
+    act(TEST_MAIN);
+}
+static void test_shared_feedback(void) {
+    Chassis c = {.pose = {.x = 3, .y = -1, .yaw = 179}, .vx = 15, .vy = -20};
+    Pose p = {.x = 10, .y = 30, .yaw = -179};
+    Twist w = pose_feedback(&c, &p);
+    printf("PD outputs X=%g Y=%g (Kd %g, %g)\n", w.right, w.forward, POSITION_X_KD, POSITION_Y_KD);
+    assert(fabsf(w.right - (POSITION_X_KP * 7 - POSITION_X_KD * 15)) < .0001f);
+    assert(fabsf(w.forward - (POSITION_Y_KP * 31 + POSITION_Y_KD * 20)) < .0001f);
+    assert(fabsf(w.turn - 2 * YAW_KP) < .0001f);
+    Twist b = body_command((Twist){25, 0, 0}, 90, 100, 45);
+    assert(fabsf(b.right) < .001f && fabsf(b.forward - 25) < .001f);
+}
+static uint16_t panel_seq;
+static void panel(uint8_t cmd, uint8_t profile, uint8_t field) {
+    uint8_t frame[17], p[3] = {cmd, profile, field};
+    size_t n = wire_encode(frame, DOLLY_DECK_REQUEST, ++panel_seq, DECK_SESSION, p, 3);
+    static Decoder dec;
+    for (size_t i = 0; i < n; ++i) wire_feed(&dec, frame[i], vehicle_deck_frame);
+}
+static void test_panel(void) {
+    vehicle_init();
+    tick(100);
+    select_tuning(TUNE_ODOM);
+    panel(TUNE_SPEED, TEST_RF, 0);
+    tick(5);
+    assert(panel_samples && captured_mode == TUNE_ODOM && panel_data[0] == TUNE_SPEED);
+    unsigned n = tuning_payload_size(TUNE_SPEED);
+    assert(panel_data[n] == TEST_RF && panel_data[n+1] == TUNE_ODOM);
+    assert(u16(panel_data+n+6) == 12000);
+    float kp = loop_gain(TEST_RF, 0);
+    panel(DECK_PLUS, TEST_RF, 0);
+    --panel_seq;
+    panel(DECK_PLUS, TEST_RF, 0);
+    assert(fabsf(loop_gain(TEST_RF, 0) - kp - .00005f) < .000001f);
+    panel(TEST_RF, TEST_RF, 0);
+    act(TEST_GO);
+    assert(!drive);
+    panel(TEST_GO, TEST_RF, 0);
+    tick(4);
+    assert(drive && last_duty[1] > 0 && last_duty[3] == 0);
+    select_tuning(TUNE_X); /* the parallel VOFA+ view cannot cancel or renew a panel run */
+    panel(DECK_PLUS, TEST_RF, 0);
+    assert(drive && fabsf(loop_gain(TEST_RF, 0) - kp - .00005f) < .000001f);
+    tick(96);
+    assert(!drive);
+    panel(TEST_GO, TEST_RF, 0);
+    tick(1);
+    assert(!drive);
+    panel(DECK_MINUS, TEST_RF, 0);
+    assert(fabsf(loop_gain(TEST_RF, 0) - kp) < .000001f);
+    panel(TUNE_OFF, 0, 0);
+    panel(TUNE_X, TEST_X, 0);
+    panel(DECK_PLUS, TEST_X, 1);
+    assert(fabsf(loop_gain(TEST_X, 1) - POSITION_X_KD - .05f) < .0001f);
+    assert(loop_gain(TEST_Y, 1) == POSITION_Y_KD);
+    panel(TUNE_OFF, 0, 0);
+    Chassis c = {.vx=10};
+    assert(fabsf(pose_feedback(&c, &(Pose){0}).right + 10 * (POSITION_X_KD + .05f)) < .001f);
+    panel(TUNE_X, TEST_X, 0);
+    panel(DECK_MINUS, TEST_X, 1);
+    panel(TUNE_SPEED, TEST_LF, 0);
+    panel(TEST_LF, TEST_LF, 0);
+    panel(TEST_GO, TEST_LF, 0);
+    tick(1);
+    assert(drive);
+    vehicle_deck_lost();
+    assert(!drive);
+    ++session;
+    request(HELLO, NULL, 0);
+    tick(80);
+    panel(TUNE_SPEED, TEST_RF, 0);
+    panel(DECK_PLUS, TEST_RF, 0);
+    panel(TEST_RF, TEST_RF, 0);
+    panel(TEST_GO, TEST_RF, 0);
+    tick(5);
+    assert(!drive && fabsf(loop_gain(TEST_RF, 0) - kp) < .000001f);
+    puts("PASS: UART4 panel, independent data groups, live gains, locks and expiry");
+}
+#ifdef TEST_WITH_PARAMDECK
+static void panel_pump(unsigned steps) {
+    while (steps--) {
+        tick(1);
+        PdCar_Service();
+        PdCarPage.update(now);
+    }
+}
+static void test_panel_loopback(void) {
+    vehicle_init();
+    assert(PdCar_Init());
+    panel_loop = true;
+    PdCarPage.enter();
+    panel_pump(100);
+    PdCarPage.handle_input(PD_INPUT_CONFIRM); /* ZERO */
+    panel_pump(1040);
+    PdCarPage.handle_input(PD_INPUT_ENCODER_CW); /* LF */
+    panel_pump(50);
+    float kp = loop_gain(TEST_LF, 0);
+    PdCarPage.handle_input(PD_INPUT_CONFIRM);
+    PdCarPage.handle_input(PD_INPUT_ENCODER_CW);
+    assert(!drive && loop_gain(TEST_LF, 0) > kp);
+    PdCarPage.handle_input(PD_INPUT_ENCODER_CCW);
+    PdCarPage.handle_input(PD_INPUT_BACK);
+    knob_held = true;
+    PdCarPage.handle_input(PD_INPUT_CONFIRM);
+    panel_pump(45);
+    assert(!drive);
+    panel_pump(90);
+    assert(drive && last_duty[0] > 0 && last_duty[1] == 0);
+    knob_held = false;
+    panel_pump(3);
+    assert(!drive);
+    panel_pump(130);
+    PdCarPage.handle_input(PD_INPUT_LEFT);
+    knob_held = true;
+    PdCarPage.handle_input(PD_INPUT_CONFIRM);
+    panel_pump(130);
+    assert(drive && last_duty[0] < 0);
+    panel_loop = false; /* simulate a broken return wire */
+    panel_pump(85);
+    assert(!drive);
+    PdCarPage.leave();
+    puts("PASS: ParamDeck USART2 mock round trip, edit, hold, reverse, release and RX loss");
+}
+#endif
 int main(void) {
     test_storage();
+    test_motor_polarity();
     test_kinematics();
     test_player();
     test_transport();
     test_power_protection();
     test_vofa_commands();
     test_vofa_tuning();
+    test_tuning_sequences();
+    test_shared_feedback();
+    test_panel();
+#ifdef TEST_WITH_PARAMDECK
+    test_panel_loopback();
+#endif
+    puts("PASS: four wheel masks, 5 s stationary bias, rate/yaw/XY, GO expiry, App takeover");
     puts("PASS: odometry, replay, 180 s storage, power loss, SPP/UART, retries, stop, lease and "
          "teaching, power protection and VOFA+ telemetry");
     return 0;

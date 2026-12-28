@@ -1,0 +1,8 @@
+rsource "../../esp32/main/Kconfig.projbuild"
+
+config DOLLY_APP_KEY
+    string "DollyBot S3 App pairing key (16-63 letters, digits, - or _, empty disables TCP 9001)"
+    default ""
+    help
+        Use only on a trusted private hotspot. This is separate from the Wi-Fi password.
+        The connection authenticates the app once. Subsequent frames are not encrypted.

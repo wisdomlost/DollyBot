@@ -160,14 +160,18 @@ internal class DollyBotViewModel @JvmOverloads constructor(
         mutableState.update { it.copy(device = it.device.copy(selectedAddress = address)) }
     }
 
+    override fun connect() = openConnection(null, "")
+
+    override fun connectWifi(host: String, key: String) = openConnection(host.trim(), key)
+
     @SuppressLint("MissingPermission")
-    override fun connect() {
+    private fun openConnection(host: String?, key: String) {
         foreground = true
-        if (!hasPermission || adapter == null) {
+        if (host == null && (!hasPermission || adapter == null)) {
             refreshDevices()
             return
         }
-        val address = state.value.device.selectedAddress ?: return
+        val address = host ?: state.value.device.selectedAddress ?: return
         if (connectionJob?.isActive == true || state.value.device.connection == ConnectionStatus.Connected) return
         releaseConnection()
         session = SecureRandom().nextInt().toLong() and 0xFFFFFFFFL
@@ -182,7 +186,7 @@ internal class DollyBotViewModel @JvmOverloads constructor(
                 device = it.device.copy(
                     connection = ConnectionStatus.Connecting,
                     calibrated = false,
-                    name = selected?.name,
+                    name = if (host != null) "ESP32-S3 · $host" else selected?.name,
                     message = text(R.string.bluetooth_handshaking)
                 ),
                 teaching = TeachingUiState()
@@ -202,7 +206,8 @@ internal class DollyBotViewModel @JvmOverloads constructor(
         link = connection
         connectionJob = viewModelScope.launch {
             try {
-                connection.connect(adapter.getRemoteDevice(address))
+                if (host != null) connection.connectWifi(host, key)
+                else connection.connect(requireNotNull(adapter).getRemoteDevice(address))
                 request(Wire.HELLO)
                 lastStatusAt = SystemClock.elapsedRealtime()
                 mutableState.update {
@@ -943,7 +948,8 @@ internal class DollyBotViewModel @JvmOverloads constructor(
                         val code = result.payload[1].toInt() and 0xFF
                         check(code == 0) {
                             text(when (code) {
-                                1 -> R.string.command_bad_state
+                                1 -> if (type == Wire.CALIBRATE) R.string.calibration_busy
+                                     else R.string.command_bad_state
                                 2 -> R.string.calibrate_first
                                 3 -> R.string.command_bad_argument
                                 4 -> R.string.command_frame_mismatch

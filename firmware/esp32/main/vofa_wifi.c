@@ -16,6 +16,7 @@
 #include "lwip/sockets.h"
 #include "sdkconfig.h"
 #include "vofa.h"
+#include "dollybot_protocol.h"
 
 enum {
     WIFI_READY = BIT0,
@@ -24,6 +25,11 @@ enum {
 static const char *const TAG = "vofa_wifi";
 static EventGroupHandle_t wifi_state;
 static QueueHandle_t samples;
+static QueueHandle_t commands;
+typedef struct {
+    TickType_t received;
+    uint8_t code;
+} vofa_request_t;
 static struct sockaddr_in receiver;
 static atomic_uint selected_mode;
 
@@ -32,9 +38,49 @@ typedef struct {
     size_t length;
 } tune_sample_t;
 
-uint8_t vofa_wifi_mode(void)
+static uint8_t vofa_wifi_mode(void)
 {
     return (uint8_t)atomic_load_explicit(&selected_mode, memory_order_relaxed);
+}
+
+static void submit_command(uint8_t code)
+{
+    vofa_request_t r = {xTaskGetTickCount(), code};
+    if (code == TUNE_OFF || code == TEST_STOP || code == TEST_MAIN)
+        xQueueReset(commands);
+    if (xQueueSend(commands, &r, 0) != pdPASS) {
+        xQueueReset(commands);
+        r.code = TUNE_OFF;
+        xQueueSend(commands, &r, 0);
+    }
+}
+
+size_t vofa_wifi_next_request(uint8_t *packet)
+{
+    static TickType_t last;
+    static uint16_t seq;
+    if (!commands) return 0;
+    vofa_request_t r;
+    TickType_t now = xTaskGetTickCount();
+    uint8_t mode = vofa_wifi_mode();
+    if (xQueueReceive(commands, &r, 0) == pdPASS) {
+        if (xTaskGetTickCount() - r.received >= pdMS_TO_TICKS(150))
+            r.code = TUNE_OFF;
+        if (r.code > TUNE_LAST) {
+            uint8_t group = test_group(r.code);
+            if (group) {
+                atomic_store(&selected_mode, group);
+                last = now;
+            }
+            return dollybot_encode_test_action(packet, r.code, ++seq);
+        }
+        mode = r.code;
+        atomic_store(&selected_mode, mode);
+    } else if (!mode || now - last < pdMS_TO_TICKS(TUNE_REFRESH_MS)) {
+        return 0;
+    }
+    last = now;
+    return dollybot_encode_tuning_selection(packet, mode);
 }
 
 void vofa_wifi_publish(const uint8_t *payload, size_t length)
@@ -49,8 +95,9 @@ void vofa_wifi_publish(const uint8_t *payload, size_t length)
 static void wifi_event(void *arg, esp_event_base_t base, int32_t event, void *data)
 {
     (void)arg;
-    (void)data;
     if (base == IP_EVENT && event == IP_EVENT_STA_GOT_IP) {
+        const ip_event_got_ip_t *ip = data;
+        ESP_LOGI(TAG, "Wi-Fi IPv4 " IPSTR, IP2STR(&ip->ip_info.ip));
         xEventGroupSetBits(wifi_state, WIFI_READY);
     } else if (base == WIFI_EVENT && (event == WIFI_EVENT_STA_START || event == WIFI_EVENT_STA_DISCONNECTED)) {
         xEventGroupClearBits(wifi_state, WIFI_READY);
@@ -105,19 +152,16 @@ static void stream_samples(int fd)
     // The first sample on each connection must have been captured after connecting.
     xQueueReset(samples);
     while (xEventGroupGetBits(wifi_state) & WIFI_READY) {
-        BaseType_t available = xQueueReceive(samples, &sample, pdMS_TO_TICKS(100));
+        BaseType_t available = xQueueReceive(samples, &sample, pdMS_TO_TICKS(20));
         uint8_t bytes[64];
         ssize_t received = recv(fd, bytes, sizeof(bytes), 0);
         if (received == 0 || (received < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
             break;
         }
         for (ssize_t i = 0; i < received; ++i) {
-            uint8_t mode;
-            if (vofa_command_byte(&command, bytes[i], &mode) && mode != vofa_wifi_mode()) {
-                atomic_store_explicit(&selected_mode, mode, memory_order_relaxed);
-                xQueueReset(samples);
-                available = pdFAIL;
-            }
+            uint8_t code;
+            if (vofa_command_byte(&command, bytes[i], &code))
+                submit_command(code);
         }
         if (available == pdPASS && sample.data[0] == vofa_wifi_mode()) {
             size_t length = vofa_format(line, sizeof(line), sample.data, sample.length);
@@ -136,7 +180,7 @@ static void vofa_wifi_task(void *arg)
         int fd = connect_receiver();
         if (fd >= 0) {
             stream_samples(fd);
-            atomic_store_explicit(&selected_mode, TUNE_OFF, memory_order_relaxed);
+            submit_command(TUNE_OFF);
             close(fd);
         }
         vTaskDelay(pdMS_TO_TICKS(1000));
@@ -146,7 +190,11 @@ static void vofa_wifi_task(void *arg)
 esp_err_t vofa_wifi_start(void)
 {
     const char *const host = CONFIG_DOLLY_VOFA_HOST_IPV4;
-    if (host[0] == '\0') {
+    bool app_enabled = false;
+#ifdef CONFIG_DOLLY_APP_KEY
+    app_enabled = CONFIG_DOLLY_APP_KEY[0] != '\0';
+#endif
+    if (host[0] == '\0' && !app_enabled) {
         ESP_LOGI(TAG, "Set the VOFA+ host IPv4 in menuconfig to enable telemetry");
         return ESP_OK;
     }
@@ -157,7 +205,7 @@ esp_err_t vofa_wifi_start(void)
                         ESP_ERR_INVALID_ARG, TAG, "Configure a 2.4 GHz WPA2 network");
     receiver.sin_family = AF_INET;
     receiver.sin_port = htons(VOFA_PORT);
-    ESP_RETURN_ON_FALSE(inet_pton(AF_INET, host, &receiver.sin_addr) == 1,
+    ESP_RETURN_ON_FALSE(!host[0] || inet_pton(AF_INET, host, &receiver.sin_addr) == 1,
                         ESP_ERR_INVALID_ARG, TAG, "Invalid VOFA+ host IPv4");
 
     ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "netif");
@@ -180,6 +228,9 @@ esp_err_t vofa_wifi_start(void)
                         TAG, "IP events");
     ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "Wi-Fi start");
 
+    if (!host[0]) return ESP_OK;
+    commands = xQueueCreate(8, sizeof(vofa_request_t));
+    ESP_RETURN_ON_FALSE(commands, ESP_ERR_NO_MEM, TAG, "Test command queue");
     samples = xQueueCreate(1, sizeof(tune_sample_t));
     ESP_RETURN_ON_FALSE(samples != NULL, ESP_ERR_NO_MEM, TAG, "Telemetry queue");
     if (xTaskCreate(vofa_wifi_task, "vofa_wifi", 5120, NULL, 2, NULL) != pdPASS) {
