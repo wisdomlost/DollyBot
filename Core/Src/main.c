@@ -22,7 +22,8 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include "board_imu.h"
+#include "spi.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -49,7 +50,6 @@
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 /* USER CODE BEGIN PFP */
-
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -72,7 +72,6 @@ int main(void)
 
   /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
   HAL_Init();
-  bool imu_ok = icm42688_init(&hspi2, GPIOC, GPIO_PIN_12);
   /* USER CODE BEGIN Init */
 
   /* USER CODE END Init */
@@ -87,7 +86,37 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   /* USER CODE BEGIN 2 */
+  {
+    GPIO_InitTypeDef gpio = {0};
 
+    __HAL_RCC_GPIOC_CLK_ENABLE();
+
+    /* PC13 is active low: high keeps the status LED off during init. */
+    HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_SET);
+    gpio.Pin = GPIO_PIN_13;
+    gpio.Mode = GPIO_MODE_OUTPUT_PP;
+    gpio.Pull = GPIO_NOPULL;
+    gpio.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(GPIOC, &gpio);
+
+    /* PC12 is the active-low ICM-42688-P chip select, idle high. */
+    HAL_GPIO_WritePin(GPIOC, GPIO_PIN_12, GPIO_PIN_SET);
+    gpio.Pin = GPIO_PIN_12;
+    gpio.Speed = GPIO_SPEED_FREQ_HIGH;
+    HAL_GPIO_Init(GPIOC, &gpio);
+  }
+
+  MX_SPI2_Init();
+  if (board_imu_init())
+  {
+    /* Success: keep PC13 high, so the active-low status LED stays off. */
+    HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_SET);
+  }
+  else
+  {
+    /* Failure: pull PC13 low to turn the active-low status LED on. */
+    HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_RESET);
+  }
   /* USER CODE END 2 */
 
   /* Infinite loop */

@@ -59,7 +59,6 @@ void Error_Handler(void);
 /* Private defines -----------------------------------------------------------*/
 
 /* USER CODE BEGIN Private defines */
-#include "icm42688_hal.h"
 /* USER CODE END Private defines */
 
 #ifdef __cplusplus

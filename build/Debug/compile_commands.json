@@ -43,9 +43,9 @@
 },
 {
   "directory": "E:/OneDrive/Desktop/dollybot_test/build/Debug",
-  "command": "C:\\Users\\123456\\AppData\\Local\\stm32cube\\bundles\\gnu-tools-for-stm32\\14.3.1+st.2\\bin\\arm-none-eabi-gcc.exe -DDEBUG -DSTM32F405xx -DUSE_HAL_DRIVER -IE:/OneDrive/Desktop/dollybot_test/cmake/stm32cubemx/../../Core/Inc -IE:/OneDrive/Desktop/dollybot_test/cmake/stm32cubemx/../../Drivers/STM32F4xx_HAL_Driver/Inc -IE:/OneDrive/Desktop/dollybot_test/cmake/stm32cubemx/../../Drivers/STM32F4xx_HAL_Driver/Inc/Legacy -IE:/OneDrive/Desktop/dollybot_test/cmake/stm32cubemx/../../Drivers/CMSIS/Device/ST/STM32F4xx/Include -IE:/OneDrive/Desktop/dollybot_test/cmake/stm32cubemx/../../Drivers/CMSIS/Include  -mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard  -Wall -fdata-sections -ffunction-sections -fstack-usage -O0 -g3 -std=gnu11 -o CMakeFiles\\dollybot_test.dir\\Core\\Src\\icm42688_hal.c.obj -c E:\\OneDrive\\Desktop\\dollybot_test\\Core\\Src\\icm42688_hal.c",
-  "file": "E:/OneDrive/Desktop/dollybot_test/Core/Src/icm42688_hal.c",
-  "output": "E:/OneDrive/Desktop/dollybot_test/build/Debug/CMakeFiles/dollybot_test.dir/Core/Src/icm42688_hal.c.obj"
+  "command": "C:\\Users\\123456\\AppData\\Local\\stm32cube\\bundles\\gnu-tools-for-stm32\\14.3.1+st.2\\bin\\arm-none-eabi-gcc.exe -DDEBUG -DSTM32F405xx -DUSE_HAL_DRIVER -IE:/OneDrive/Desktop/dollybot_test/cmake/stm32cubemx/../../Core/Inc -IE:/OneDrive/Desktop/dollybot_test/cmake/stm32cubemx/../../Drivers/STM32F4xx_HAL_Driver/Inc -IE:/OneDrive/Desktop/dollybot_test/cmake/stm32cubemx/../../Drivers/STM32F4xx_HAL_Driver/Inc/Legacy -IE:/OneDrive/Desktop/dollybot_test/cmake/stm32cubemx/../../Drivers/CMSIS/Device/ST/STM32F4xx/Include -IE:/OneDrive/Desktop/dollybot_test/cmake/stm32cubemx/../../Drivers/CMSIS/Include  -mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard  -Wall -fdata-sections -ffunction-sections -fstack-usage -O0 -g3 -std=gnu11 -o CMakeFiles\\dollybot_test.dir\\Core\\Src\\board_imu.c.obj -c E:\\OneDrive\\Desktop\\dollybot_test\\Core\\Src\\board_imu.c",
+  "file": "E:/OneDrive/Desktop/dollybot_test/Core/Src/board_imu.c",
+  "output": "E:/OneDrive/Desktop/dollybot_test/build/Debug/CMakeFiles/dollybot_test.dir/Core/Src/board_imu.c.obj"
 },
 {
   "directory": "E:/OneDrive/Desktop/dollybot_test/build/Debug",
