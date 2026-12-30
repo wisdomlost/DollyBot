@@ -1,0 +1,4 @@
+E:/OneDrive/Desktop/dollybot_test/Core/Src/icm42688_hal.c:37:13:spi_configuration_ok	32	static
+E:/OneDrive/Desktop/dollybot_test/Core/Src/icm42688_hal.c:104:13:write_reg	40	static
+E:/OneDrive/Desktop/dollybot_test/Core/Src/icm42688_hal.c:117:13:read_regs	40	static
+E:/OneDrive/Desktop/dollybot_test/Core/Src/icm42688_hal.c:141:6:icm42688_init	48	static

@@ -1,0 +1,8 @@
+{
+	"InstallScripts" : 
+	[
+		"E:/OneDrive/Desktop/dollybot_test/build/Release/cmake_install.cmake",
+		"E:/OneDrive/Desktop/dollybot_test/build/Release/cmake/stm32cubemx/cmake_install.cmake"
+	],
+	"Parallel" : false
+}
